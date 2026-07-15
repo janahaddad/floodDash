@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Floodline — FEMA Flood Map Extractor</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css"/>
+<style>
+  :root{
+    --paper:#f4f2ec;
+    --paper-2:#eae7dd;
+    --ink:#16323f;
+    --ink-soft:#5c7480;
+    --rule:#d2cdbe;
+    --hazard:#c8432c;
+    --hazard-dim:#a5351f;
+    --gauge:#12707f;
+    --gauge-soft:#e0eef0;
+    --stage:#0b1f2a;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+    background:var(--stage);color:var(--ink);overflow:hidden;
+  }
+  .app{display:grid;grid-template-columns:350px 1fr;height:100vh}
+  @media (max-width:760px){.app{grid-template-columns:1fr;grid-template-rows:auto 1fr}}
+
+  .console{background:var(--paper);border-right:1px solid var(--rule);display:flex;flex-direction:column;overflow-y:auto}
+  .brand{padding:20px 20px 16px;border-bottom:1px solid var(--rule)}
+  .brand h1{font-family:Georgia,"Times New Roman",serif;font-size:30px;font-weight:400;letter-spacing:-0.5px;line-height:1;color:var(--ink)}
+  .brand h1 em{color:var(--hazard);font-style:normal}
+  .brand .sub{margin-top:8px;font-size:10.5px;letter-spacing:1.5px;text-transform:uppercase;color:var(--ink-soft)}
+  .section{padding:16px 20px;border-bottom:1px solid var(--rule)}
+  .section h2{font-size:10px;letter-spacing:2px;text-transform:uppercase;color:var(--gauge);margin-bottom:12px;font-weight:600;display:flex;align-items:center;gap:8px}
+  .section h2::before{content:"";width:14px;height:1px;background:var(--gauge)}
+  .hint{font-size:11px;line-height:1.6;color:var(--ink-soft)}
+
+  .btn{width:100%;border:1px solid var(--rule);background:#fff;color:var(--ink);font-family:inherit;font-size:12px;letter-spacing:.3px;padding:11px 14px;cursor:pointer;text-align:left;display:flex;align-items:center;gap:10px;transition:background .15s,border-color .15s}
+  .btn:hover{background:var(--gauge-soft);border-color:var(--gauge)}
+  .btn.primary{background:var(--hazard);border-color:var(--hazard);color:#fff;justify-content:center;font-weight:600;letter-spacing:1px}
+  .btn.primary:hover{background:var(--hazard-dim);border-color:var(--hazard-dim)}
+  .btn.primary:disabled{opacity:.35;cursor:not-allowed}
+  .btn.on{background:var(--gauge);border-color:var(--gauge);color:#fff;font-weight:600}
+  .btn-row{display:flex;gap:8px}
+  .btn-row .btn{text-align:center;justify-content:center}
+
+  .layer{display:flex;align-items:center;gap:10px;padding:7px 0;font-size:11.5px;cursor:pointer;user-select:none}
+  .layer input{display:none}
+  .swatch{width:22px;height:14px;flex:0 0 auto;border:1px solid rgba(0,0,0,.25);opacity:.28;transition:opacity .15s}
+  .layer input:checked + .swatch{opacity:1}
+  .layer .name{color:var(--ink-soft);transition:color .15s;flex:1}
+  .layer input:checked ~ .name{color:var(--ink);font-weight:600}
+  .layer .tag{font-size:8.5px;letter-spacing:.5px;color:#fff;background:var(--ink-soft);padding:1px 4px;border-radius:2px}
+
+  .slider-row{display:flex;align-items:center;gap:12px;margin-top:8px}
+  .slider-row label{font-size:11px;color:var(--ink-soft);white-space:nowrap}
+  input[type=range]{-webkit-appearance:none;appearance:none;height:2px;background:var(--rule);flex:1;outline:none}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:var(--gauge);cursor:pointer}
+  input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:var(--gauge);cursor:pointer;border:none}
+  .op-val{font-size:11px;color:var(--gauge);width:34px;text-align:right;font-weight:600}
+
+  .base-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .base{border:1px solid var(--rule);background:#fff;padding:9px 10px;font-size:11px;cursor:pointer;color:var(--ink-soft);text-align:center;transition:all .15s}
+  .base:hover{border-color:var(--gauge)}
+  .base.active{border-color:var(--gauge);color:#fff;background:var(--gauge);font-weight:600}
+
+  .readout{font-size:11px;line-height:1.9;color:var(--ink-soft)}
+  .readout .row{display:flex;justify-content:space-between;gap:10px}
+  .readout .row span:last-child{color:var(--ink);font-weight:600}
+  .readout .empty{color:var(--ink-soft);font-style:italic}
+  .plist{margin-top:6px;border-top:1px solid var(--rule);padding-top:6px;max-height:280px;overflow-y:auto}
+  .plist a{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 6px;font-size:10.5px;color:var(--ink);text-decoration:none;border-bottom:1px solid rgba(210,205,190,.5)}
+  .plist a:hover{background:var(--gauge-soft)}
+  .plist a .pid{font-weight:600;letter-spacing:.3px}
+  .plist a .eff{color:var(--ink-soft);font-size:9.5px;margin-left:auto;margin-right:6px}
+  .plist a .arw{color:var(--gauge);font-size:10px}
+  .more{display:block;width:100%;margin-top:8px;background:var(--paper-2);border:1px solid var(--rule);color:var(--gauge);font-family:inherit;font-size:10.5px;letter-spacing:.5px;padding:7px;cursor:pointer;text-align:center;font-weight:600}
+  .more:hover{background:var(--gauge-soft);border-color:var(--gauge)}
+
+  .footer{margin-top:auto;padding:14px 20px;font-size:9.5px;line-height:1.7;color:var(--ink-soft);border-top:1px solid var(--rule)}
+
+  .stage{position:relative}
+  #map{position:absolute;inset:0;background:var(--stage)}
+  .stage.identify #map{cursor:crosshair}
+
+  .status{position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:1000;background:#fff;border:1px solid var(--rule);padding:8px 16px;font-size:11px;color:var(--ink);display:flex;align-items:center;gap:10px;pointer-events:none;opacity:0;transition:opacity .25s;max-width:90%;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+  .status.show{opacity:1}
+  .status .dot{width:8px;height:8px;border-radius:50%;background:var(--gauge);animation:pulse 1s infinite;flex:0 0 auto}
+  .status.err .dot{background:var(--hazard);animation:none}
+  .status.done .dot{background:var(--gauge);animation:none}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+  @media (prefers-reduced-motion:reduce){.status .dot{animation:none}}
+
+  .legend{position:absolute;bottom:14px;right:14px;z-index:1000;background:#fff;border:1px solid var(--rule);padding:12px 14px;font-size:10.5px;max-width:235px;display:none;box-shadow:0 2px 10px rgba(0,0,0,.25)}
+  .legend.show{display:block}
+  .legend h3{font-size:9px;letter-spacing:1.5px;text-transform:uppercase;color:var(--gauge);margin-bottom:9px;font-weight:600}
+  .legend .li{display:flex;align-items:center;gap:8px;margin:5px 0;color:var(--ink-soft)}
+  .legend .li i{width:16px;height:11px;flex:0 0 auto;display:inline-block;border:1px solid rgba(0,0,0,.2)}
+  .legend .li i.line{height:0;border:0;border-top:3px solid #111}
+
+  .flood-vivid{filter:saturate(1.85) contrast(1.28) brightness(1.05)}
+
+  .leaflet-popup-content-wrapper{background:#fff;color:var(--ink);border:1px solid var(--gauge);border-radius:0;font-family:inherit}
+  .leaflet-popup-tip{background:#fff;border:1px solid var(--gauge)}
+  .leaflet-popup-content{margin:12px 14px;font-size:11.5px;line-height:1.7}
+  .id-pop h4{font-size:9.5px;letter-spacing:1.5px;text-transform:uppercase;color:var(--gauge);font-weight:600;margin-bottom:8px}
+  .id-pop .zbig{font-size:22px;color:var(--hazard);font-family:Georgia,serif;line-height:1;margin-bottom:7px}
+  .id-pop .zbig.safe{color:var(--gauge)}
+  .id-pop .rw{display:flex;justify-content:space-between;gap:14px;color:var(--ink-soft)}
+  .id-pop .rw b{color:var(--ink);font-weight:600}
+  .id-pop .none{color:var(--ink-soft);font-style:italic}
+  .id-pop a{color:var(--gauge);font-size:10px}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="console">
+    <div class="brand">
+      <h1>Flood<em>line</em></h1>
+      <div class="sub">FEMA NFHL Extraction Console</div>
+    </div>
+
+    <div class="section">
+      <h2>Area of interest</h2>
+      <p class="hint" id="aoiHint">Draw a box to define the extraction footprint. Flood layers render only inside the box.</p>
+      <div class="btn-row" style="margin-top:12px">
+        <button class="btn" id="drawBtn">◧ Draw box</button>
+        <button class="btn" id="clearBtn">✕ Clear</button>
+      </div>
+      <button class="btn primary" id="extractBtn" style="margin-top:8px" disabled>Extract flood layers</button>
+      <button class="btn" id="idBtn" style="margin-top:8px">◎ Identify zone at point</button>
+      <label class="layer" style="margin-top:10px">
+        <input type="checkbox" id="clipToggle" checked>
+        <span class="swatch" style="background:var(--gauge)"></span>
+        <span class="name">Clip render to box</span>
+      </label>
+      <label class="layer">
+        <input type="checkbox" id="lockToggle" checked>
+        <span class="swatch" style="background:var(--gauge)"></span>
+        <span class="name">Lock panning to box</span>
+      </label>
+    </div>
+
+    <div class="section">
+      <h2>Flood layers</h2>
+      <label class="layer">
+        <input type="checkbox" id="ly-flood" checked>
+        <span class="swatch" style="background:var(--hazard)"></span>
+        <span class="name">Flood hazard zones (SFHA)</span>
+      </label>
+      <label class="layer">
+        <input type="checkbox" id="ly-limwa" checked>
+        <span class="swatch" style="background:#111"></span>
+        <span class="name">LiMWA (Coastal A limit)</span>
+        <span class="tag" id="limwaTag">ZOOM 12+</span>
+      </label>
+      <label class="layer">
+        <input type="checkbox" id="ly-firm" checked>
+        <span class="swatch" style="background:#c9a227"></span>
+        <span class="name">FIRM panels &amp; index</span>
+      </label>
+      <label class="layer">
+        <input type="checkbox" id="ly-bfe">
+        <span class="swatch" style="background:#4a6fa5"></span>
+        <span class="name">Base flood elevations</span>
+      </label>
+      <label class="layer">
+        <input type="checkbox" id="ly-lomr">
+        <span class="swatch" style="background:#8e5bb5"></span>
+        <span class="name">LOMRs (map revisions)</span>
+      </label>
+      <div class="slider-row">
+        <label>Opacity</label>
+        <input type="range" id="opacity" min="10" max="100" value="88">
+        <span class="op-val" id="opVal">88%</span>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Basemap</h2>
+      <div class="base-grid" id="baseGrid">
+        <div class="base active" data-base="imagery">Imagery</div>
+        <div class="base" data-base="topo">Topographic</div>
+        <div class="base" data-base="streets">Streets</div>
+        <div class="base" data-base="light">Light</div>
+      </div>
+    </div>
+
+    <div class="section">
+      <h2>Extraction readout</h2>
+      <div class="readout" id="readout"><div class="empty">No extraction yet.</div></div>
+    </div>
+
+    <div class="footer">
+      Source: FEMA National Flood Hazard Layer (NFHL) public MapServer.<br>
+      SFHA = Special Flood Hazard Area · FIRM = Flood Insurance Rate Map · BFE = Base Flood Elevation ·
+      LOMR = Letter of Map Revision · LiMWA = Limit of Moderate Wave Action · MSC = Map Service Center.<br>
+      Prototype — not for regulatory or insurance determination.
+    </div>
+  </aside>
+
+  <div class="stage">
+    <div id="map"></div>
+    <div class="status" id="status"><span class="dot"></span><span id="statusTxt">Working…</span></div>
+    <div class="legend" id="legend">
+      <h3>Flood zones</h3>
+      <div class="li"><i style="background:#7fb2e5"></i>Zone AE / A — 1% annual chance</div>
+      <div class="li"><i style="background:#e78d8d"></i>Zone VE — coastal high hazard</div>
+      <div class="li"><i style="background:#f6d18b"></i>Zone X (0.2%) — reduced risk</div>
+      <div class="li"><i style="background:#cfe8cf"></i>Zone X — minimal risk</div>
+      <div class="li"><i class="line"></i>LiMWA — Coastal A inland limit</div>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+<script src="https://unpkg.com/esri-leaflet@3.0.12/dist/esri-leaflet.js"></script>
+<script>
+/* ---------------------------------------------------------------
+   Floodline — FEMA NFHL extraction prototype (no backend)
+   Service: https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer
+
+   Authoritative NFHL sublayer IDs (from the service layer tree):
+     1  LOMRs                     16 Base Flood Elevations
+     3  FIRM Panels               19 Limit of Moderate Wave Action (LiMWA)
+     4  Base Index                20 Water Lines
+     14 Cross-Sections            27 Flood Hazard Boundaries
+     15 Coastal Transects         28 Flood Hazard Zones
+   LiMWA (19) carries a service min-scale (~1:288,895), so it only draws
+   once zoomed past roughly z12. The UI surfaces that state.
+----------------------------------------------------------------*/
+const NFHL = "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer";
+
+const LAYER_SETS = {
+  flood: [28],
+  limwa: [19,27],
+  firm:  [3,4],
+  bfe:   [16,14,20],
+  lomr:  [1]
+};
+const LIMWA_MIN_ZOOM = 12;
+
+const BASEMAPS = {
+  imagery:{url:"https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",attr:"Esri World Imagery"},
+  topo:   {url:"https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}",attr:"Esri Topographic"},
+  streets:{url:"https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",attr:"CARTO Voyager"},
+  light:  {url:"https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png",attr:"CARTO Light"}
+};
+
+const map = L.map('map',{zoomControl:true}).setView([27.77,-82.64],11);
+L.control.attribution({prefix:false}).addTo(map);
+let baseLayer = L.tileLayer(BASEMAPS.imagery.url,{attribution:BASEMAPS.imagery.attr,maxZoom:19}).addTo(map);
+
+const drawn = new L.FeatureGroup().addTo(map);
+const rectDrawer = new L.Draw.Rectangle(map,{shapeOptions:{color:'#c8432c',weight:2,fillOpacity:0.04,dashArray:'6 4'}});
+let aoi=null;
+const overlays={};
+let allPanels=[];
+let panelsExpanded=false;
+let lastArea='0';
+
+const $=id=>document.getElementById(id);
+const currentOpacity=()=>parseInt($('opacity').value,10)/100;
+
+/* ---------- status ---------- */
+const statusEl=$('status'), statusTxt=$('statusTxt');
+let statusTimer=null;
+function status(msg,kind){
+  statusTxt.textContent=msg;
+  statusEl.className='status show'+(kind?' '+kind:'');
+  clearTimeout(statusTimer);
+  if(kind==='done'||kind==='err') statusTimer=setTimeout(()=>statusEl.classList.remove('show'),3500);
+}
+
+/* ---------- CLIP TO BOX ----------
+   dynamicMapLayer fetches an image sized to the whole viewport. To make the
+   AOI a genuine constraint rather than a zoom hint, mask the rendered <img>
+   with a clip-path derived from the box's pixel geometry, recomputed on
+   every move/zoom. Paired with maxBounds locking, the box now bounds what
+   is actually drawn.
+-----------------------------------------------------------------------*/
+function applyClip(){
+  const clipOn=$('clipToggle').checked;
+  Object.values(overlays).forEach(ov=>{
+    const ci=ov._currentImage;
+    const img=ci && ci._image;
+    if(!img) return;
+    img.classList.add('flood-vivid');
+    if(!aoi || !clipOn){ img.style.clipPath='none'; return; }
+    try{
+      const origin=map.latLngToLayerPoint(ci._bounds.getNorthWest());
+      const tl=map.latLngToLayerPoint(aoi.getNorthWest());
+      const br=map.latLngToLayerPoint(aoi.getSouthEast());
+      const x1=tl.x-origin.x, y1=tl.y-origin.y, x2=br.x-origin.x, y2=br.y-origin.y;
+      img.style.clipPath=`polygon(${x1}px ${y1}px, ${x2}px ${y1}px, ${x2}px ${y2}px, ${x1}px ${y2}px)`;
+    }catch(err){ img.style.clipPath='none'; }
+  });
+}
+map.on('move zoom moveend zoomend',applyClip);
+$('clipToggle').onchange=applyClip;
+$('lockToggle').onchange=()=>{
+  if($('lockToggle').checked && aoi) map.setMaxBounds(aoi.pad(0.35));
+  else map.setMaxBounds(null);
+};
+
+function buildOverlay(key){
+  const ov=L.esri.dynamicMapLayer({url:NFHL,layers:LAYER_SETS[key],opacity:currentOpacity(),f:'image'});
+  ov.on('load',applyClip);
+  return ov;
+}
+
+/* ---------- draw ---------- */
+$('drawBtn').onclick=()=>{
+  if(identifyOn) toggleIdentify(false);
+  map.setMaxBounds(null);
+  drawn.clearLayers(); rectDrawer.enable();
+  status('Click-drag to draw the extraction box','');
+};
+map.on(L.Draw.Event.CREATED,e=>{
+  drawn.clearLayers(); drawn.addLayer(e.layer);
+  aoi=e.layer.getBounds();
+  $('extractBtn').disabled=false;
+  const c=aoi.getCenter();
+  $('aoiHint').innerHTML=`Box set · center ${c.lat.toFixed(3)}, ${c.lng.toFixed(3)}. Ready to extract.`;
+  statusEl.classList.remove('show');
+});
+$('clearBtn').onclick=()=>{
+  drawn.clearLayers(); aoi=null; allPanels=[]; panelsExpanded=false;
+  $('extractBtn').disabled=true;
+  map.setMaxBounds(null);
+  Object.values(overlays).forEach(o=>map.removeLayer(o));
+  for(const k in overlays) delete overlays[k];
+  $('legend').classList.remove('show');
+  $('readout').innerHTML='<div class="empty">No extraction yet.</div>';
+  $('aoiHint').textContent='Draw a box to define the extraction footprint. Flood layers render only inside the box.';
+};
+
+/* ---------- extract ---------- */
+$('extractBtn').onclick=async()=>{
+  if(!aoi) return;
+  status('Requesting FEMA panels for box…','');
+  map.fitBounds(aoi,{padding:[40,40]});
+  if($('lockToggle').checked) setTimeout(()=>map.setMaxBounds(aoi.pad(0.35)),400);
+
+  Object.values(overlays).forEach(o=>map.removeLayer(o));
+  for(const k in overlays) delete overlays[k];
+
+  const active=activeLayerKeys();
+  if(!active.length){ status('No flood layers selected','err'); return; }
+  active.forEach(k=>{ const ov=buildOverlay(k); ov.addTo(map); overlays[k]=ov; });
+  $('legend').classList.add('show');
+  await queryPanels(aoi);
+  checkLimwaZoom();
+  status('Extraction complete','done');
+};
+
+function activeLayerKeys(){
+  return ['flood','limwa','firm','bfe','lomr'].filter(k=>$('ly-'+k).checked);
+}
+
+/* ---------- panels + FEMA links ---------- */
+// FEMA Map Service Center search deep-link for a FIRM panel number
+const mscUrl = p => `https://msc.fema.gov/portal/search?AddressQuery=${encodeURIComponent(p)}#searchresultsanchor`;
+
+function fmtDate(v){
+  if(!v) return '';
+  const d=new Date(v);
+  return isNaN(d.getTime())?'':d.toISOString().slice(0,10);
+}
+
+async function queryPanels(bounds){
+  const readout=$('readout');
+  readout.innerHTML='<div class="empty">Querying panels…</div>';
+  const bbox=[bounds.getWest(),bounds.getSouth(),bounds.getEast(),bounds.getNorth()].join(',');
+  const url=`${NFHL}/3/query?`+new URLSearchParams({
+    geometry:bbox,geometryType:'esriGeometryEnvelope',inSR:'4326',
+    spatialRel:'esriSpatialRelIntersects',
+    outFields:'FIRM_PAN,PANEL,EFF_DATE,DFIRM_ID',
+    returnGeometry:'false',f:'json'
+  });
+  lastArea=approxAreaKm2(bounds);
+  try{
+    const j=await(await fetch(url)).json();
+    const feats=j.features||[];
+    if(!feats.length){
+      readout.innerHTML=
+        `<div class="row"><span>Box area</span><span>${lastArea} km²</span></div>`+
+        `<div class="row"><span>FIRM panels</span><span>0 found</span></div>`+
+        `<div class="empty" style="margin-top:8px">No effective panels here — area may be unmapped or offshore.</div>`;
+      allPanels=[]; return;
+    }
+    const seen=new Map();
+    feats.forEach(f=>{
+      const a=f.attributes, id=a.FIRM_PAN||a.PANEL;
+      if(id && !seen.has(id)) seen.set(id,{id,eff:fmtDate(a.EFF_DATE)});
+    });
+    allPanels=[...seen.values()].sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+    panelsExpanded=false;
+    renderReadout();
+  }catch(err){
+    readout.innerHTML=`<div class="empty">Panel query failed: ${err.message}. Layers still rendered.</div>`;
+  }
+}
+
+function renderReadout(){
+  const readout=$('readout');
+  const SHOW = panelsExpanded ? allPanels.length : 6;
+  let h=
+    `<div class="row"><span>Box area</span><span>${lastArea} km²</span></div>`+
+    `<div class="row"><span>FIRM panels</span><span>${allPanels.length} composited</span></div>`+
+    `<div class="row"><span>Layers on</span><span>${activeLayerKeys().length}</span></div>`+
+    `<div style="margin-top:10px;font-size:9.5px;letter-spacing:1px;color:var(--gauge);font-weight:600">PANELS IN BOX — OPEN ON FEMA MSC</div>`+
+    `<div class="plist">`;
+  allPanels.slice(0,SHOW).forEach(p=>{
+    h+=`<a href="${mscUrl(p.id)}" target="_blank" rel="noopener" title="Open panel ${p.id} on the FEMA Map Service Center">`+
+       `<span class="pid">${p.id}</span><span class="eff">${p.eff||'—'}</span><span class="arw">↗</span></a>`;
+  });
+  h+=`</div>`;
+  if(allPanels.length>6){
+    h+=`<button class="more" id="moreBtn">`+
+       (panelsExpanded ? `▲ Show fewer` : `▼ Show all ${allPanels.length} panels`)+`</button>`;
+  }
+  readout.innerHTML=h;
+  const mb=$('moreBtn');
+  if(mb) mb.onclick=()=>{ panelsExpanded=!panelsExpanded; renderReadout(); };
+}
+
+function approxAreaKm2(b){
+  const R=6371,toR=Math.PI/180;
+  const w=Math.abs((b.getEast()-b.getWest())*toR)*Math.cos(((b.getNorth()+b.getSouth())/2)*toR)*R;
+  const h=Math.abs((b.getNorth()-b.getSouth())*toR)*R;
+  return (w*h).toFixed(1);
+}
+
+/* ---------- LiMWA zoom awareness ---------- */
+function checkLimwaZoom(){
+  const tag=$('limwaTag');
+  const ok=map.getZoom()>=LIMWA_MIN_ZOOM;
+  tag.textContent = ok ? 'VISIBLE' : 'ZOOM 12+';
+  tag.style.background = ok ? 'var(--gauge)' : 'var(--ink-soft)';
+}
+map.on('zoomend',checkLimwaZoom);
+
+/* ---------- live controls ---------- */
+$('opacity').oninput=e=>{
+  $('opVal').textContent=e.target.value+'%';
+  Object.values(overlays).forEach(o=>o.setOpacity(currentOpacity()));
+};
+['flood','limwa','firm','bfe','lomr'].forEach(k=>{
+  $('ly-'+k).onchange=()=>{ if(aoi && Object.keys(overlays).length) $('extractBtn').click(); };
+});
+$('baseGrid').addEventListener('click',e=>{
+  const t=e.target.closest('.base'); if(!t) return;
+  document.querySelectorAll('.base').forEach(b=>b.classList.remove('active'));
+  t.classList.add('active');
+  const cfg=BASEMAPS[t.dataset.base];
+  map.removeLayer(baseLayer);
+  baseLayer=L.tileLayer(cfg.url,{attribution:cfg.attr,maxZoom:19}).addTo(map);
+  baseLayer.bringToBack();
+});
+
+/* ---------- identify ---------- */
+let identifyOn=false;
+const stageEl=document.querySelector('.stage');
+function toggleIdentify(force){
+  identifyOn=(force===undefined)?!identifyOn:force;
+  $('idBtn').classList.toggle('on',identifyOn);
+  stageEl.classList.toggle('identify',identifyOn);
+  $('idBtn').textContent=identifyOn?'◎ Identify: ON — click map':'◎ Identify zone at point';
+  if(identifyOn && rectDrawer._enabled) rectDrawer.disable();
+}
+$('idBtn').onclick=()=>toggleIdentify();
+
+const SFHA=new Set(['A','AE','AH','AO','A99','V','VE','AR']);
+
+map.on('click',async e=>{
+  if(!identifyOn) return;
+  const {lat,lng}=e.latlng;
+  const pop=L.popup({closeButton:true}).setLatLng(e.latlng)
+    .setContent('<div class="id-pop"><h4>Reading zone…</h4></div>').openOn(map);
+  const d=0.0004;
+  const bbox=[lng-d,lat-d,lng+d,lat+d].join(',');
+  const qs=id=>`${NFHL}/${id}/query?`+new URLSearchParams({
+    geometry:bbox,geometryType:'esriGeometryEnvelope',inSR:'4326',
+    spatialRel:'esriSpatialRelIntersects',returnGeometry:'false',f:'json',
+    outFields: id===28 ? 'FLD_ZONE,ZONE_SUBTY,SFHA_TF,STATIC_BFE' : 'FIRM_PAN,PANEL,EFF_DATE'
+  });
+  try{
+    const [zj,pj]=await Promise.all([
+      fetch(qs(28)).then(r=>r.json()),
+      fetch(qs(3)).then(r=>r.json())
+    ]);
+    const zf=(zj.features||[])[0];
+    const pf=(pj.features||[])[0];
+    const panel = pf ? (pf.attributes.FIRM_PAN||pf.attributes.PANEL) : null;
+    const panelEff = pf ? fmtDate(pf.attributes.EFF_DATE) : '';
+
+    if(!zf){
+      pop.setContent(`<div class="id-pop"><h4>Flood zone</h4>`+
+        `<div class="none">No effective zone mapped here.</div>`+
+        (panel?`<div class="rw" style="margin-top:8px"><span>Panel</span><b>${panel}</b></div>`:'')+
+        `<div class="rw"><span>Lat, Lng</span><b>${lat.toFixed(4)}, ${lng.toFixed(4)}</b></div></div>`);
+      return;
+    }
+    const a=zf.attributes;
+    const zone=a.FLD_ZONE||'—', subty=a.ZONE_SUBTY||'';
+    const isSFHA=SFHA.has(String(zone).toUpperCase());
+    const bfe=(a.STATIC_BFE!=null&&a.STATIC_BFE!=-9999)?`${a.STATIC_BFE} ft`:'—';
+    const risk=isSFHA?'High — 1% annual chance':/0\.2/.test(subty)?'Moderate — 0.2% annual chance':'Minimal';
+    const coastalA=/coastal a/i.test(subty);
+
+    pop.setContent(`<div class="id-pop">`+
+      `<h4>Flood zone</h4>`+
+      `<div class="zbig${isSFHA?'':' safe'}">${zone}</div>`+
+      (subty?`<div class="rw"><span>Subtype</span><b>${subty}</b></div>`:'')+
+      `<div class="rw"><span>Risk</span><b>${risk}</b></div>`+
+      `<div class="rw"><span>Static BFE</span><b>${bfe}</b></div>`+
+      `<div class="rw"><span>SFHA</span><b>${a.SFHA_TF==='T'?'Yes':'No'}</b></div>`+
+      (coastalA?`<div class="rw"><span>LiMWA</span><b>Seaward — Coastal A</b></div>`:'')+
+      (panel?`<div class="rw" style="margin-top:6px"><span>Panel</span><b>${panel}</b></div>`+
+             `<div class="rw"><span>Effective</span><b>${panelEff||'—'}</b></div>`+
+             `<div style="margin-top:7px"><a href="${mscUrl(panel)}" target="_blank" rel="noopener">Open panel on FEMA MSC ↗</a></div>`:'')+
+      `<div class="rw" style="margin-top:6px"><span>Lat, Lng</span><b>${lat.toFixed(4)}, ${lng.toFixed(4)}</b></div>`+
+      `</div>`);
+  }catch(err){
+    pop.setContent(`<div class="id-pop"><h4>Flood zone</h4><div class="none">Query failed: ${err.message}</div></div>`);
+  }
+});
+
+checkLimwaZoom();
+</script>
+</body>
+</html>
